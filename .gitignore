@@ -1,0 +1,14 @@
+# Environment and secrets
+.env
+
+# macOS
+.DS_Store
+
+# Logs
+logs/
+
+# Local data volumes (managed by Docker)
+qdrant_storage/
+
+# Claude local settings
+.claude/settings.local.json

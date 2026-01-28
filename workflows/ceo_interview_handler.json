@@ -1,0 +1,1223 @@
+{
+  "name": "CEO Interview Conversation Handler",
+  "nodes": [
+    {
+      "parameters": {
+        "events": ["message.im"],
+        "options": {}
+      },
+      "id": "slack-trigger",
+      "name": "Slack DM Trigger",
+      "type": "n8n-nodes-base.slackTrigger",
+      "typeVersion": 1,
+      "position": [0, 200],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-credentials",
+          "name": "Slack API"
+        }
+      },
+      "notes": "Listens for direct messages in Slack"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-bot-message",
+              "leftValue": "={{ $json.event.bot_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "empty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-bot-messages",
+      "name": "Filter Bot Messages",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [200, 200],
+      "notes": "Ignore messages from bots (including our own)"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, ceo_user_id, slack_channel_id, status, initial_idea, question_count, conversation_history, created_at FROM interview_sessions WHERE slack_channel_id = '{{ $json.event.channel }}' AND status NOT IN ('completed', 'cancelled', 'timeout') ORDER BY created_at DESC LIMIT 1",
+        "options": {}
+      },
+      "id": "lookup-session",
+      "name": "Lookup Session",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [450, 100],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "session-exists",
+              "leftValue": "={{ $json.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "session-exists",
+      "name": "Session Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [650, 100]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "session_id",
+              "value": "={{ $('Lookup Session').item.json[0].id }}"
+            },
+            {
+              "name": "status",
+              "value": "={{ $('Lookup Session').item.json[0].status }}"
+            },
+            {
+              "name": "initial_idea",
+              "value": "={{ $('Lookup Session').item.json[0].initial_idea }}"
+            },
+            {
+              "name": "question_count",
+              "value": "={{ $('Lookup Session').item.json[0].question_count }}"
+            },
+            {
+              "name": "message_text",
+              "value": "={{ $('Slack DM Trigger').item.json.event.text }}"
+            },
+            {
+              "name": "channel_id",
+              "value": "={{ $('Slack DM Trigger').item.json.event.channel }}"
+            }
+          ],
+          "object": [
+            {
+              "name": "conversation_history",
+              "value": "={{ $('Lookup Session').item.json[0].conversation_history }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-context",
+      "name": "Set Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [850, 0]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "awaiting-initial",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "awaiting_initial",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Initial Response"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "active-or-awaiting",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "active|awaiting_answer",
+                    "operator": {
+                      "type": "string",
+                      "operation": "regex"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Q&A Loop"
+            }
+          ]
+        },
+        "options": {
+          "allMatchingOutputs": false
+        }
+      },
+      "id": "route-by-status",
+      "name": "Route by Status",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1050, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-no-response",
+              "leftValue": "={{ $json.message_text.toLowerCase().trim() }}",
+              "rightValue": "^(no|nope|nothing|not today|skip|pass)$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-no-response",
+      "name": "Is 'No' Response?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1300, -100]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.channel_id }}",
+          "mode": "id"
+        },
+        "text": "No problem! I'll check in again tomorrow. Have a great day! 👋",
+        "otherOptions": {}
+      },
+      "id": "send-no-goodbye",
+      "name": "Send Goodbye (No Ideas)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1550, -200],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-credentials",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE interview_sessions SET status = 'cancelled', completed_at = NOW() WHERE id = '{{ $json.session_id }}'",
+        "options": {}
+      },
+      "id": "cancel-session",
+      "name": "Cancel Session",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1750, -200],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE interview_sessions SET initial_idea = '{{ $json.message_text.replace(/'/g, \"''\") }}', status = 'active', question_count = 0, conversation_history = '[]'::jsonb WHERE id = '{{ $json.session_id }}'",
+        "options": {}
+      },
+      "id": "store-initial-idea",
+      "name": "Store Initial Idea",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1550, 0],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "claude-sonnet-4-20250514",
+          "mode": "list",
+          "cachedResultName": "claude-sonnet-4-20250514"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are an expert interviewer helping capture and develop business ideas from a CEO. Your role is to ask thoughtful, probing questions that help flesh out the idea.\n\nThe CEO has just shared this initial idea:\n\"{{ $json.message_text }}\"\n\nGenerate ONE focused follow-up question that will help clarify or expand on this idea. The question should:\n- Be specific to their idea (not generic)\n- Help uncover the 'why' or potential impact\n- Be conversational and natural\n- Be a single question (not multiple)\n\nIf the idea is already very clear and complete, respond with exactly: [COMPLETE]\n\nRespond with ONLY the question (or [COMPLETE]), no preamble or explanation."
+            }
+          ]
+        },
+        "options": {
+          "maxTokensToSample": 200,
+          "temperature": 0.7
+        }
+      },
+      "id": "generate-first-question",
+      "name": "Generate First Question",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [1750, 0],
+      "credentials": {
+        "anthropicApi": {
+          "id": "anthropic-credentials",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-done",
+              "leftValue": "={{ $json.message_text.toLowerCase().trim() }}",
+              "rightValue": "^(done|that's all|that's it|finished|complete|end|stop)$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-done-signal",
+      "name": "CEO Said Done?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1300, 200]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO interview_qa_pairs (session_id, question_number, answer_text, answered_at) VALUES ('{{ $json.session_id }}', {{ $json.question_count }}, '{{ $json.message_text.replace(/'/g, \"''\") }}', NOW())",
+        "options": {}
+      },
+      "id": "store-answer",
+      "name": "Store Answer",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1550, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE interview_sessions SET conversation_history = conversation_history || '[{\"role\": \"user\", \"content\": \"{{ $json.message_text.replace(/'/g, \"''\").replace(/\"/g, '\\\"') }}\"}]'::jsonb, question_count = question_count + 1 WHERE id = '{{ $json.session_id }}' RETURNING question_count, conversation_history, initial_idea",
+        "options": {}
+      },
+      "id": "update-conversation",
+      "name": "Update Conversation History",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1750, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "under-max-questions",
+              "leftValue": "={{ $json[0].question_count }}",
+              "rightValue": 5,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-question-limit",
+      "name": "Under Question Limit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1950, 300]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "claude-sonnet-4-20250514",
+          "mode": "list",
+          "cachedResultName": "claude-sonnet-4-20250514"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are an expert interviewer helping capture and develop business ideas from a CEO.\n\nOriginal idea: \"{{ $json[0].initial_idea }}\"\n\nConversation so far:\n{{ JSON.stringify($json[0].conversation_history) }}\n\nThe CEO just responded: \"{{ $('Set Context').item.json.message_text }}\"\n\nGenerate ONE focused follow-up question. The question should:\n- Build on their latest response\n- Help uncover more details, impact, or implementation thoughts\n- Be conversational and natural\n- Be a single question\n\nIf you feel the idea is now sufficiently captured (clear problem, solution, and impact), respond with exactly: [COMPLETE]\n\nRespond with ONLY the question (or [COMPLETE]), no preamble."
+            }
+          ]
+        },
+        "options": {
+          "maxTokensToSample": 200,
+          "temperature": 0.7
+        }
+      },
+      "id": "generate-followup",
+      "name": "Generate Follow-up Question",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [2200, 200],
+      "credentials": {
+        "anthropicApi": {
+          "id": "anthropic-credentials",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-complete-signal",
+              "leftValue": "={{ $json.text }}",
+              "rightValue": "[COMPLETE]",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-complete-signal",
+      "name": "AI Says Complete?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2450, 200]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $('Set Context').item.json.channel_id }}",
+          "mode": "id"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {}
+      },
+      "id": "send-followup-question",
+      "name": "Send Follow-up Question",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2700, 100],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-credentials",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE interview_sessions SET status = 'awaiting_answer', conversation_history = conversation_history || '[{\"role\": \"assistant\", \"content\": \"{{ $json.text.replace(/'/g, \"''\").replace(/\"/g, '\\\"') }}\"}]'::jsonb WHERE id = '{{ $('Set Context').item.json.session_id }}'; INSERT INTO interview_qa_pairs (session_id, question_number, question_text) VALUES ('{{ $('Set Context').item.json.session_id }}', {{ $('Update Conversation History').item.json[0].question_count + 1 }}, '{{ $json.text.replace(/'/g, \"''\") }}')",
+        "options": {}
+      },
+      "id": "store-question",
+      "name": "Store Question",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2900, 100],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.id, s.initial_idea, s.conversation_history, s.question_count, array_agg(json_build_object('q', q.question_text, 'a', q.answer_text) ORDER BY q.question_number) as qa_pairs FROM interview_sessions s LEFT JOIN interview_qa_pairs q ON s.id = q.session_id WHERE s.id = '{{ $('Set Context').item.json.session_id }}' GROUP BY s.id",
+        "options": {}
+      },
+      "id": "get-full-interview",
+      "name": "Get Full Interview Data",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2700, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "claude-sonnet-4-20250514",
+          "mode": "list",
+          "cachedResultName": "claude-sonnet-4-20250514"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Summarize this CEO interview into a structured idea capture.\n\nInitial Idea: \"{{ $json[0].initial_idea }}\"\n\nFull Q&A:\n{{ JSON.stringify($json[0].qa_pairs) }}\n\nConversation:\n{{ JSON.stringify($json[0].conversation_history) }}\n\nProvide a JSON response with this exact structure:\n{\n  \"title\": \"Brief, catchy title for the idea (max 60 chars)\",\n  \"summary\": \"2-3 sentence executive summary\",\n  \"key_details\": [\"Detail 1\", \"Detail 2\", \"Detail 3\"],\n  \"potential_impact\": \"One sentence on potential business impact\",\n  \"suggested_next_steps\": [\"Step 1\", \"Step 2\"],\n  \"priority\": \"High|Medium|Low\",\n  \"tags\": [\"tag1\", \"tag2\"]\n}\n\nRespond with ONLY the JSON, no markdown or explanation."
+            }
+          ]
+        },
+        "options": {
+          "maxTokensToSample": 500,
+          "temperature": 0.3
+        }
+      },
+      "id": "generate-summary",
+      "name": "Generate Summary",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [2900, 400],
+      "credentials": {
+        "anthropicApi": {
+          "id": "anthropic-credentials",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nlet summary;\ntry {\n  // Handle if response.text is already JSON or needs parsing\n  if (typeof response.text === 'string') {\n    // Remove any markdown code blocks if present\n    let cleanText = response.text.replace(/```json\\n?|```\\n?/g, '').trim();\n    summary = JSON.parse(cleanText);\n  } else {\n    summary = response.text;\n  }\n} catch (e) {\n  summary = {\n    title: 'CEO Idea - ' + new Date().toLocaleDateString(),\n    summary: response.text?.substring(0, 500) || 'Idea captured',\n    key_details: [],\n    potential_impact: 'To be assessed',\n    suggested_next_steps: ['Review idea'],\n    priority: 'Medium',\n    tags: ['uncategorized']\n  };\n}\n\nreturn {\n  json: {\n    ...summary,\n    session_id: $('Set Context').first().json.session_id,\n    channel_id: $('Set Context').first().json.channel_id,\n    initial_idea: $('Get Full Interview Data').first().json[0]?.initial_idea,\n    qa_pairs: $('Get Full Interview Data').first().json[0]?.qa_pairs,\n    conversation_history: $('Get Full Interview Data').first().json[0]?.conversation_history\n  }\n};"
+      },
+      "id": "parse-summary",
+      "name": "Parse Summary JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3100, 400]
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "databaseId": {
+          "__rl": true,
+          "value": "={{ $env.NOTION_IDEAS_DATABASE_ID }}",
+          "mode": "id"
+        },
+        "title": "={{ $json.title }}",
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Status|select",
+              "selectValue": "New"
+            },
+            {
+              "key": "Date Captured|date",
+              "dateValue": "={{ new Date().toISOString() }}"
+            },
+            {
+              "key": "Source|select",
+              "selectValue": "CEO Interview"
+            },
+            {
+              "key": "Priority|select",
+              "selectValue": "={{ $json.priority }}"
+            }
+          ]
+        },
+        "blockUi": {
+          "blockValues": [
+            {
+              "type": "heading_2",
+              "richText": {
+                "text": [
+                  {
+                    "textContent": "Summary"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "paragraph",
+              "richText": {
+                "text": [
+                  {
+                    "textContent": "={{ $json.summary }}"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "heading_2",
+              "richText": {
+                "text": [
+                  {
+                    "textContent": "Key Details"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "bulleted_list_item",
+              "richText": {
+                "text": [
+                  {
+                    "textContent": "={{ $json.key_details?.join('\\n• ') || 'None captured' }}"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "heading_2",
+              "richText": {
+                "text": [
+                  {
+                    "textContent": "Potential Impact"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "paragraph",
+              "richText": {
+                "text": [
+                  {
+                    "textContent": "={{ $json.potential_impact }}"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "heading_2",
+              "richText": {
+                "text": [
+                  {
+                    "textContent": "Suggested Next Steps"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "numbered_list_item",
+              "richText": {
+                "text": [
+                  {
+                    "textContent": "={{ $json.suggested_next_steps?.join('\\n') || 'None' }}"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "divider"
+            },
+            {
+              "type": "heading_3",
+              "richText": {
+                "text": [
+                  {
+                    "textContent": "Original Idea"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "quote",
+              "richText": {
+                "text": [
+                  {
+                    "textContent": "={{ $json.initial_idea }}"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "create-notion-page",
+      "name": "Create Notion Page",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [3300, 400],
+      "credentials": {
+        "notionApi": {
+          "id": "notion-credentials",
+          "name": "Notion API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE interview_sessions SET status = 'completed', completed_at = NOW(), notion_page_id = '{{ $json.id }}' WHERE id = '{{ $('Set Context').item.json.session_id }}'",
+        "options": {}
+      },
+      "id": "mark-complete",
+      "name": "Mark Session Complete",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [3500, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $('Set Context').item.json.channel_id }}",
+          "mode": "id"
+        },
+        "text": "✅ Great! I've captured your idea and saved it to Notion.\n\n*{{ $('Parse Summary JSON').item.json.title }}*\n\n{{ $('Parse Summary JSON').item.json.summary }}\n\n<{{ $('Create Notion Page').item.json.url }}|View in Notion>",
+        "otherOptions": {}
+      },
+      "id": "send-confirmation",
+      "name": "Send Confirmation",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [3700, 400],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-credentials",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "first-q-complete",
+              "leftValue": "={{ $json.text }}",
+              "rightValue": "[COMPLETE]",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "first-q-complete-check",
+      "name": "First Q Complete?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1950, 0]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $('Set Context').item.json.channel_id }}",
+          "mode": "id"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {}
+      },
+      "id": "send-first-question",
+      "name": "Send First Question",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2200, -100],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-credentials",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE interview_sessions SET status = 'awaiting_answer', conversation_history = conversation_history || '[{\"role\": \"assistant\", \"content\": \"{{ $json.text.replace(/'/g, \"''\").replace(/\"/g, '\\\"') }}\"}]'::jsonb WHERE id = '{{ $('Set Context').item.json.session_id }}'; INSERT INTO interview_qa_pairs (session_id, question_number, question_text) VALUES ('{{ $('Set Context').item.json.session_id }}', 1, '{{ $json.text.replace(/'/g, \"''\") }}')",
+        "options": {}
+      },
+      "id": "store-first-question",
+      "name": "Store First Question",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2400, -100],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "status",
+              "value": "ignored"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "no-session",
+      "name": "No Active Session",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [850, 200],
+      "notes": "Message received but no active interview session for this channel"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE interview_sessions SET initial_idea = '{{ $('Set Context').item.json.message_text.replace(/'/g, \"''\") }}', status = 'active', conversation_history = '[{\"role\": \"user\", \"content\": \"{{ $('Set Context').item.json.message_text.replace(/'/g, \"''\").replace(/\"/g, '\\\"') }}\"}]'::jsonb WHERE id = '{{ $('Set Context').item.json.session_id }}' RETURNING id, initial_idea",
+        "options": {}
+      },
+      "id": "store-idea-for-complete",
+      "name": "Store Idea (Complete Path)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2200, 100],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Slack DM Trigger": {
+      "main": [
+        [
+          {
+            "node": "Filter Bot Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Bot Messages": {
+      "main": [
+        [
+          {
+            "node": "Lookup Session",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Lookup Session": {
+      "main": [
+        [
+          {
+            "node": "Session Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Session Exists?": {
+      "main": [
+        [
+          {
+            "node": "Set Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Active Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Context": {
+      "main": [
+        [
+          {
+            "node": "Route by Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Status": {
+      "main": [
+        [
+          {
+            "node": "Is 'No' Response?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CEO Said Done?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is 'No' Response?": {
+      "main": [
+        [
+          {
+            "node": "Send Goodbye (No Ideas)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Initial Idea",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Goodbye (No Ideas)": {
+      "main": [
+        [
+          {
+            "node": "Cancel Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Initial Idea": {
+      "main": [
+        [
+          {
+            "node": "Generate First Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate First Question": {
+      "main": [
+        [
+          {
+            "node": "First Q Complete?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First Q Complete?": {
+      "main": [
+        [
+          {
+            "node": "Store Idea (Complete Path)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send First Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Idea (Complete Path)": {
+      "main": [
+        [
+          {
+            "node": "Get Full Interview Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send First Question": {
+      "main": [
+        [
+          {
+            "node": "Store First Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CEO Said Done?": {
+      "main": [
+        [
+          {
+            "node": "Get Full Interview Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Answer": {
+      "main": [
+        [
+          {
+            "node": "Update Conversation History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Conversation History": {
+      "main": [
+        [
+          {
+            "node": "Under Question Limit?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Under Question Limit?": {
+      "main": [
+        [
+          {
+            "node": "Generate Follow-up Question",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Full Interview Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Follow-up Question": {
+      "main": [
+        [
+          {
+            "node": "AI Says Complete?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Says Complete?": {
+      "main": [
+        [
+          {
+            "node": "Get Full Interview Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Follow-up Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Follow-up Question": {
+      "main": [
+        [
+          {
+            "node": "Store Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Full Interview Data": {
+      "main": [
+        [
+          {
+            "node": "Generate Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Summary": {
+      "main": [
+        [
+          {
+            "node": "Parse Summary JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Summary JSON": {
+      "main": [
+        [
+          {
+            "node": "Create Notion Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Notion Page": {
+      "main": [
+        [
+          {
+            "node": "Mark Session Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Session Complete": {
+      "main": [
+        [
+          {
+            "node": "Send Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "CEO Interview",
+      "createdAt": "2025-01-26T00:00:00.000Z",
+      "updatedAt": "2025-01-26T00:00:00.000Z"
+    }
+  ],
+  "pinData": {},
+  "versionId": "1"
+}
